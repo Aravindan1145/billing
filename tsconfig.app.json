@@ -1,0 +1,257 @@
+import { useState } from 'react';
+import { useAppStore } from '@/lib/store';
+import { formatCurrency } from '@/lib/calculations';
+import { 
+  Users, 
+  Mail, 
+  Phone, 
+  Building2, 
+  MapPin, 
+  Calendar,
+  Clock,
+  FileText,
+  Key,
+  Eye,
+  EyeOff,
+  Check
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { toast } from 'sonner';
+
+export default function AdminUsersPage() {
+  const { users, invoices, activityLogs, resetUserPassword } = useAppStore();
+  const [selectedUser, setSelectedUser] = useState<string | null>(null);
+  const [showResetDialog, setShowResetDialog] = useState(false);
+  const [resetUserId, setResetUserId] = useState<string | null>(null);
+  
+  const businessUsers = users.filter(u => u.role === 'user');
+  const selectedUserData = businessUsers.find(u => u.id === selectedUser);
+
+  const getUserStats = (userId: string) => {
+    const userInvoices = invoices.filter(inv => inv.userId === userId);
+    const revenue = userInvoices.reduce((sum, inv) => sum + inv.grandTotal, 0);
+    const userLogs = activityLogs.filter(log => log.userId === userId);
+    return { invoiceCount: userInvoices.length, revenue, activityCount: userLogs.length };
+  };
+
+  const handleResetPassword = () => {
+    if (resetUserId) {
+      resetUserPassword(resetUserId);
+      toast.success('Password reset to default (demo123)');
+      setShowResetDialog(false);
+      setResetUserId(null);
+    }
+  };
+
+  const openResetDialog = (userId: string) => {
+    setResetUserId(userId);
+    setShowResetDialog(true);
+  };
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      {/* Header */}
+      <div>
+        <h1 className="text-2xl font-bold text-foreground">User Management</h1>
+        <p className="text-muted-foreground">View and manage registered users</p>
+      </div>
+
+      <div className="grid lg:grid-cols-3 gap-6">
+        {/* Users List */}
+        <div className="lg:col-span-1 bg-card rounded-xl border border-border p-4">
+          <h3 className="text-lg font-semibold text-foreground mb-4 flex items-center gap-2">
+            <Users className="w-5 h-5 text-primary" />
+            Users ({businessUsers.length})
+          </h3>
+          <div className="space-y-2 max-h-[600px] overflow-y-auto custom-scrollbar">
+            {businessUsers.map((user) => {
+              const stats = getUserStats(user.id);
+              return (
+                <button
+                  key={user.id}
+                  onClick={() => setSelectedUser(user.id)}
+                  className={`w-full text-left p-3 rounded-lg border transition-all ${
+                    selectedUser === user.id
+                      ? 'bg-primary/10 border-primary'
+                      : 'bg-muted/30 border-transparent hover:bg-muted/50'
+                  }`}
+                >
+                  <p className="font-medium text-foreground">{user.companyName}</p>
+                  <p className="text-sm text-muted-foreground">{user.name}</p>
+                  <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
+                    <span>{stats.invoiceCount} invoices</span>
+                    <span>•</span>
+                    <span>{formatCurrency(stats.revenue)}</span>
+                  </div>
+                </button>
+              );
+            })}
+            {businessUsers.length === 0 && (
+              <p className="text-muted-foreground text-center py-8">No users registered</p>
+            )}
+          </div>
+        </div>
+
+        {/* User Details */}
+        <div className="lg:col-span-2 bg-card rounded-xl border border-border p-6">
+          {selectedUserData ? (
+            <div className="space-y-6">
+              {/* Header with Actions */}
+              <div className="flex items-start justify-between">
+                <div>
+                  <h2 className="text-xl font-bold text-foreground">{selectedUserData.companyName}</h2>
+                  <p className="text-muted-foreground">{selectedUserData.name}</p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openResetDialog(selectedUserData.id)}
+                  className="flex items-center gap-2"
+                >
+                  <Key className="w-4 h-4" />
+                  Reset Password
+                </Button>
+              </div>
+
+              {/* Contact Info */}
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/30">
+                  <Mail className="w-5 h-5 text-primary" />
+                  <div>
+                    <p className="text-xs text-muted-foreground">Email</p>
+                    <p className="text-sm font-medium text-foreground">{selectedUserData.email}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/30">
+                  <Phone className="w-5 h-5 text-primary" />
+                  <div>
+                    <p className="text-xs text-muted-foreground">Phone</p>
+                    <p className="text-sm font-medium text-foreground">{selectedUserData.phone || 'Not provided'}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Business Info */}
+              <div className="space-y-3">
+                <h4 className="font-semibold text-foreground">Business Details</h4>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="flex items-start gap-3 p-3 rounded-lg bg-muted/30">
+                    <MapPin className="w-5 h-5 text-primary mt-0.5" />
+                    <div>
+                      <p className="text-xs text-muted-foreground">Address</p>
+                      <p className="text-sm font-medium text-foreground">{selectedUserData.address}</p>
+                      <p className="text-sm text-muted-foreground">{selectedUserData.state}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-3 p-3 rounded-lg bg-muted/30">
+                    <Building2 className="w-5 h-5 text-primary mt-0.5" />
+                    <div>
+                      <p className="text-xs text-muted-foreground">Tax Details</p>
+                      <p className="text-sm font-medium text-foreground">GSTIN: {selectedUserData.gstin}</p>
+                      <p className="text-sm text-muted-foreground">PAN: {selectedUserData.pan}</p>
+                      {selectedUserData.cin && (
+                        <p className="text-sm text-muted-foreground">CIN: {selectedUserData.cin}</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Activity Stats */}
+              <div className="space-y-3">
+                <h4 className="font-semibold text-foreground">Activity</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div className="p-3 rounded-lg bg-muted/30 text-center">
+                    <FileText className="w-5 h-5 text-primary mx-auto mb-1" />
+                    <p className="text-lg font-bold text-foreground">{getUserStats(selectedUserData.id).invoiceCount}</p>
+                    <p className="text-xs text-muted-foreground">Invoices</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-muted/30 text-center">
+                    <Building2 className="w-5 h-5 text-success mx-auto mb-1" />
+                    <p className="text-lg font-bold text-foreground">{formatCurrency(getUserStats(selectedUserData.id).revenue)}</p>
+                    <p className="text-xs text-muted-foreground">Revenue</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-muted/30 text-center">
+                    <Calendar className="w-5 h-5 text-info mx-auto mb-1" />
+                    <p className="text-sm font-bold text-foreground">
+                      {new Date(selectedUserData.createdAt).toLocaleDateString()}
+                    </p>
+                    <p className="text-xs text-muted-foreground">Joined</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-muted/30 text-center">
+                    <Clock className="w-5 h-5 text-warning mx-auto mb-1" />
+                    <p className="text-sm font-bold text-foreground">
+                      {selectedUserData.lastLogin 
+                        ? new Date(selectedUserData.lastLogin).toLocaleDateString()
+                        : 'Never'
+                      }
+                    </p>
+                    <p className="text-xs text-muted-foreground">Last Login</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Recent Activity */}
+              <div className="space-y-3">
+                <h4 className="font-semibold text-foreground">Recent Activity</h4>
+                <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar">
+                  {activityLogs
+                    .filter(log => log.userId === selectedUserData.id)
+                    .slice(0, 5)
+                    .map((log) => (
+                      <div key={log.id} className="flex items-center gap-3 p-2 rounded-lg bg-muted/20">
+                        <div className="w-2 h-2 rounded-full bg-primary" />
+                        <p className="text-sm text-foreground flex-1">{log.description}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {new Date(log.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                    ))}
+                  {activityLogs.filter(log => log.userId === selectedUserData.id).length === 0 && (
+                    <p className="text-muted-foreground text-center py-4">No recent activity</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="h-full flex items-center justify-center text-muted-foreground">
+              <div className="text-center">
+                <Users className="w-12 h-12 mx-auto mb-3 opacity-50" />
+                <p>Select a user to view details</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Reset Password Dialog */}
+      <Dialog open={showResetDialog} onOpenChange={setShowResetDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reset User Password</DialogTitle>
+            <DialogDescription>
+              This will reset the user's password to the default password (demo123). 
+              The user will need to use this password to log in.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowResetDialog(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleResetPassword}>
+              Reset Password
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,777 @@
+import { useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAppStore } from '@/lib/store';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
+import { toast } from 'sonner';
+import { Plus, Trash2, Upload, ArrowLeft, FileText } from 'lucide-react';
+import { INDIAN_STATES, type InvoiceItem } from '@/lib/types';
+import { generateInvoiceNumber, applyGSTLogic, calculateTaxableValue, calculateRoundOff, formatCurrency, numberToWords } from '@/lib/calculations';
+
+interface ItemRow {
+  id: string;
+  productId: string;
+  quantity: number;
+  rate: number;
+  discount: number;
+}
+
+export default function CreateInvoicePage() {
+  const navigate = useNavigate();
+  const { currentUser, getUserProducts, getUserInvoices, addInvoice } = useAppStore();
+  const products = getUserProducts();
+  const invoices = getUserInvoices();
+  
+  // Logo state
+  const [logo, setLogo] = useState<string | null>(null);
+  
+  // Invoice metadata
+  const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [dueDate, setDueDate] = useState(() => {
+    const date = new Date();
+    date.setDate(date.getDate() + 15);
+    return date.toISOString().split('T')[0];
+  });
+  const [ewayBill, setEwayBill] = useState('');
+  const [reverseCharge, setReverseCharge] = useState(false);
+  const [transportMode, setTransportMode] = useState('');
+  const [vehicleNumber, setVehicleNumber] = useState('');
+  const [financialYear, setFinancialYear] = useState(() => {
+    const now = new Date();
+    const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    return `FY ${year}-${(year + 1).toString().slice(-2)}`;
+  });
+  const [referenceNo, setReferenceNo] = useState('');
+  
+  // Payment details
+  const [paymentMode, setPaymentMode] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [ifscCode, setIfscCode] = useState('');
+  const [paymentTerms, setPaymentTerms] = useState('Net 15 Days');
+  
+  // Buyer details
+  const [buyerName, setBuyerName] = useState('');
+  const [buyerAddress, setBuyerAddress] = useState('');
+  const [buyerState, setBuyerState] = useState('');
+  const [buyerGstin, setBuyerGstin] = useState('');
+  const [buyerPan, setBuyerPan] = useState('');
+  
+  // Shipping details
+  const [shipToName, setShipToName] = useState('');
+  const [shipToAddress, setShipToAddress] = useState('');
+  const [shipToState, setShipToState] = useState('');
+  
+  // Line items
+  const [items, setItems] = useState<ItemRow[]>([
+    { id: '1', productId: '', quantity: 1, rate: 0, discount: 0 }
+  ]);
+  
+  // Notes
+  const [notes, setNotes] = useState('');
+  
+  // Generate invoice number
+  const invoiceNumber = useMemo(() => {
+    const lastNumber = invoices.length;
+    return generateInvoiceNumber('INV', lastNumber);
+  }, [invoices.length]);
+  
+  // Handle logo upload
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setLogo(event.target?.result as string);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+  
+  // Add new item row
+  const addItemRow = () => {
+    setItems([...items, { 
+      id: Date.now().toString(), 
+      productId: '', 
+      quantity: 1, 
+      rate: 0, 
+      discount: 0 
+    }]);
+  };
+  
+  // Remove item row
+  const removeItemRow = (id: string) => {
+    if (items.length > 1) {
+      setItems(items.filter(item => item.id !== id));
+    }
+  };
+  
+  // Update item row
+  const updateItem = (id: string, field: keyof ItemRow, value: string | number) => {
+    setItems(items.map(item => {
+      if (item.id === id) {
+        if (field === 'productId') {
+          const product = products.find(p => p.id === value);
+          return { 
+            ...item, 
+            productId: value as string, 
+            rate: product?.price || 0 
+          };
+        }
+        return { ...item, [field]: value };
+      }
+      return item;
+    }));
+  };
+  
+  // Calculate line item totals
+  const calculatedItems = useMemo(() => {
+    return items.map(item => {
+      const product = products.find(p => p.id === item.productId);
+      if (!product) return null;
+      
+      const taxableValue = calculateTaxableValue(item.quantity, item.rate, item.discount);
+      const gst = applyGSTLogic(
+        currentUser?.state || '',
+        buyerState,
+        product.gstPercent,
+        taxableValue
+      );
+      
+      return {
+        ...item,
+        productName: product.name,
+        hsnCode: product.hsnCode,
+        gstPercent: product.gstPercent,
+        taxableValue,
+        cgst: gst.cgst,
+        sgst: gst.sgst,
+        igst: gst.igst,
+        totalValue: Number((taxableValue + gst.cgst + gst.sgst + gst.igst).toFixed(2))
+      };
+    }).filter(Boolean) as (ItemRow & { productName: string; hsnCode: string; gstPercent: number; taxableValue: number; cgst: number; sgst: number; igst: number; totalValue: number })[];
+  }, [items, products, currentUser?.state, buyerState]);
+  
+  // Calculate totals
+  const totals = useMemo(() => {
+    const subtotal = calculatedItems.reduce((sum, item) => sum + item.taxableValue, 0);
+    const totalCgst = calculatedItems.reduce((sum, item) => sum + item.cgst, 0);
+    const totalSgst = calculatedItems.reduce((sum, item) => sum + item.sgst, 0);
+    const totalIgst = calculatedItems.reduce((sum, item) => sum + item.igst, 0);
+    const totalTax = totalCgst + totalSgst + totalIgst;
+    const beforeRound = subtotal + totalTax;
+    const { roundOff, roundedAmount } = calculateRoundOff(beforeRound);
+    
+    return {
+      subtotal: Number(subtotal.toFixed(2)),
+      totalCgst: Number(totalCgst.toFixed(2)),
+      totalSgst: Number(totalSgst.toFixed(2)),
+      totalIgst: Number(totalIgst.toFixed(2)),
+      totalTax: Number(totalTax.toFixed(2)),
+      roundOff,
+      grandTotal: roundedAmount
+    };
+  }, [calculatedItems]);
+  
+  // Check if intra-state or inter-state
+  const isIntraState = currentUser?.state.toLowerCase() === buyerState.toLowerCase() && buyerState !== '';
+  
+  // Handle submit
+  const handleSubmit = () => {
+    if (!buyerName || !buyerAddress || !buyerState) {
+      toast.error('Please fill in all buyer details');
+      return;
+    }
+    
+    if (calculatedItems.length === 0) {
+      toast.error('Please add at least one item');
+      return;
+    }
+    
+    const invoiceItems: InvoiceItem[] = calculatedItems.map(item => ({
+      id: item.id,
+      productId: item.productId,
+      productName: item.productName,
+      hsnCode: item.hsnCode,
+      quantity: item.quantity,
+      rate: item.rate,
+      discount: item.discount,
+      taxableValue: item.taxableValue,
+      cgst: item.cgst,
+      sgst: item.sgst,
+      igst: item.igst,
+      totalValue: item.totalValue,
+      gstPercent: item.gstPercent
+    }));
+    
+    addInvoice({
+      userId: currentUser!.id,
+      invoiceNumber,
+      invoiceDate: new Date(invoiceDate),
+      dueDate: new Date(dueDate),
+      logo: logo || undefined,
+      sellerName: currentUser!.companyName,
+      sellerAddress: currentUser!.address,
+      sellerState: currentUser!.state,
+      sellerGstin: currentUser!.gstin,
+      sellerPan: currentUser!.pan,
+      sellerCin: currentUser!.cin,
+      sellerPhone: currentUser!.phone,
+      sellerEmail: currentUser!.email,
+      buyerName,
+      buyerAddress,
+      buyerState,
+      buyerGstin,
+      buyerPan,
+      ewayBill: ewayBill || undefined,
+      reverseCharge,
+      transportMode: transportMode || undefined,
+      vehicleNumber: vehicleNumber || undefined,
+      items: invoiceItems,
+      subtotal: totals.subtotal,
+      totalCgst: totals.totalCgst,
+      totalSgst: totals.totalSgst,
+      totalIgst: totals.totalIgst,
+      totalTax: totals.totalTax,
+      roundOff: totals.roundOff,
+      grandTotal: totals.grandTotal,
+      status: 'draft'
+    });
+    
+    toast.success('Invoice created successfully!');
+    navigate('/dashboard/invoices');
+  };
+  
+  return (
+    <div className="p-4 sm:p-6 max-w-6xl mx-auto animate-fade-in">
+      {/* Header */}
+      <div className="flex items-start sm:items-center gap-3 sm:gap-4 mb-6">
+        <Button variant="ghost" size="icon" className="shrink-0 mt-1 sm:mt-0" onClick={() => navigate('/dashboard/invoices')}>
+          <ArrowLeft className="h-5 w-5" />
+        </Button>
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-foreground">Create New Invoice</h1>
+          <p className="text-sm text-muted-foreground">Fill in the details to generate a GST-compliant invoice</p>
+        </div>
+      </div>
+      
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+        {/* Main Form */}
+        <div className="lg:col-span-2 space-y-4 sm:space-y-6">
+          {/* Company/Logo Section */}
+          <Card>
+            <CardHeader className="p-4 sm:p-6">
+              <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+                <FileText className="h-5 w-5 text-primary" />
+                Invoice Header
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0 space-y-4">
+              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6">
+                {/* Logo Upload */}
+                <div className="flex-shrink-0">
+                  <Label className="text-sm font-medium mb-2 block text-center sm:text-left">Company Logo</Label>
+                  <label className="flex flex-col items-center justify-center w-24 h-24 sm:w-28 sm:h-28 border-2 border-dashed border-border rounded-lg cursor-pointer hover:border-primary/50 transition-colors bg-muted/30">
+                    {logo ? (
+                      <img src={logo} alt="Logo" className="w-full h-full object-contain rounded-lg" />
+                    ) : (
+                      <div className="flex flex-col items-center text-muted-foreground">
+                        <Upload className="h-6 w-6 mb-1" />
+                        <span className="text-xs">Upload</span>
+                      </div>
+                    )}
+                    <input type="file" className="hidden" accept="image/*" onChange={handleLogoUpload} />
+                  </label>
+                </div>
+                
+                {/* Company Info */}
+                <div className="flex-1 text-center sm:text-left">
+                  <h3 className="text-lg sm:text-xl font-bold text-foreground">{currentUser?.companyName}</h3>
+                  <p className="text-sm text-muted-foreground">{currentUser?.address}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 mt-2 text-sm">
+                    <p><span className="text-muted-foreground">GSTIN:</span> {currentUser?.gstin}</p>
+                    <p><span className="text-muted-foreground">PAN:</span> {currentUser?.pan}</p>
+                    {currentUser?.cin && (
+                      <p><span className="text-muted-foreground">CIN:</span> {currentUser?.cin}</p>
+                    )}
+                    <p><span className="text-muted-foreground">State:</span> {currentUser?.state}</p>
+                  </div>
+                </div>
+              </div>
+              
+              <Separator />
+              
+              {/* Invoice Metadata */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div>
+                  <Label className="text-sm">Invoice No.</Label>
+                  <Input value={invoiceNumber} readOnly className="bg-muted/50 font-mono text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Invoice Date</Label>
+                  <Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Due Date</Label>
+                  <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Financial Year</Label>
+                  <Input value={financialYear} onChange={(e) => setFinancialYear(e.target.value)} className="text-sm" />
+                </div>
+              </div>
+              
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div>
+                  <Label className="text-sm">E-way Bill</Label>
+                  <Input placeholder="E-way bill number" value={ewayBill} onChange={(e) => setEwayBill(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Reference No.</Label>
+                  <Input placeholder="PO/Reference" value={referenceNo} onChange={(e) => setReferenceNo(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Transport Mode</Label>
+                  <Select value={transportMode} onValueChange={setTransportMode}>
+                    <SelectTrigger className="text-sm">
+                      <SelectValue placeholder="Select" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover border border-border z-50">
+                      <SelectItem value="road">Road</SelectItem>
+                      <SelectItem value="rail">Rail</SelectItem>
+                      <SelectItem value="air">Air</SelectItem>
+                      <SelectItem value="ship">Ship</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-sm">Vehicle Number</Label>
+                  <Input placeholder="Vehicle no." value={vehicleNumber} onChange={(e) => setVehicleNumber(e.target.value)} className="text-sm" />
+                </div>
+              </div>
+              
+              <div className="flex items-center gap-2">
+                <Switch checked={reverseCharge} onCheckedChange={setReverseCharge} />
+                <Label className="cursor-pointer text-sm">Reverse Charge Applicable</Label>
+              </div>
+            </CardContent>
+          </Card>
+          
+          {/* Buyer Details */}
+          <Card>
+            <CardHeader className="p-4 sm:p-6">
+              <CardTitle className="text-base sm:text-lg">Bill To</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                <div className="sm:col-span-2">
+                  <Label className="text-sm">Buyer Name *</Label>
+                  <Input placeholder="Company/Individual name" value={buyerName} onChange={(e) => setBuyerName(e.target.value)} className="text-sm" />
+                </div>
+                <div className="sm:col-span-2">
+                  <Label className="text-sm">Address *</Label>
+                  <Input placeholder="Complete address" value={buyerAddress} onChange={(e) => setBuyerAddress(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">State *</Label>
+                  <Select value={buyerState} onValueChange={setBuyerState}>
+                    <SelectTrigger className="text-sm">
+                      <SelectValue placeholder="Select state" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover border border-border z-50 max-h-60">
+                      {INDIAN_STATES.map(state => (
+                        <SelectItem key={state} value={state}>{state}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-sm">GSTIN</Label>
+                  <Input placeholder="GSTIN (if registered)" value={buyerGstin} onChange={(e) => setBuyerGstin(e.target.value.toUpperCase())} className="text-sm" />
+                </div>
+                <div className="sm:col-span-2 sm:w-1/2">
+                  <Label className="text-sm">PAN</Label>
+                  <Input placeholder="PAN number" value={buyerPan} onChange={(e) => setBuyerPan(e.target.value.toUpperCase())} className="text-sm" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          
+          {/* Ship To (Optional) */}
+          <Card>
+            <CardHeader className="p-4 sm:p-6">
+              <CardTitle className="text-base sm:text-lg">Ship To (if different)</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                <div>
+                  <Label className="text-sm">Name</Label>
+                  <Input placeholder="Recipient name" value={shipToName} onChange={(e) => setShipToName(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Address</Label>
+                  <Input placeholder="Shipping address" value={shipToAddress} onChange={(e) => setShipToAddress(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">State</Label>
+                  <Select value={shipToState} onValueChange={setShipToState}>
+                    <SelectTrigger className="text-sm">
+                      <SelectValue placeholder="Select state" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover border border-border z-50 max-h-60">
+                      {INDIAN_STATES.map(state => (
+                        <SelectItem key={state} value={state}>{state}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          
+          {/* Invoice Items */}
+          <Card>
+            <CardHeader className="p-4 sm:p-6 flex flex-row items-center justify-between">
+              <CardTitle className="text-base sm:text-lg">Invoice Items</CardTitle>
+              <Button size="sm" onClick={addItemRow} className="text-xs sm:text-sm">
+                <Plus className="h-4 w-4 mr-1" /> Add
+              </Button>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0">
+              {/* Mobile Card View */}
+              <div className="block sm:hidden space-y-4">
+                {items.map((item, index) => {
+                  const calculated = calculatedItems.find(c => c.id === item.id);
+                  const product = products.find(p => p.id === item.productId);
+                  
+                  return (
+                    <div key={item.id} className="p-4 rounded-lg border border-border bg-muted/20 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-medium text-muted-foreground">Item #{index + 1}</span>
+                        <Button 
+                          variant="ghost" 
+                          size="icon" 
+                          onClick={() => removeItemRow(item.id)}
+                          disabled={items.length === 1}
+                          className="text-destructive hover:text-destructive h-8 w-8"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                      
+                      <div>
+                        <Label className="text-xs">Product</Label>
+                        <Select value={item.productId} onValueChange={(v) => updateItem(item.id, 'productId', v)}>
+                          <SelectTrigger className="text-sm">
+                            <SelectValue placeholder="Select product" />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover border border-border z-50">
+                            {products.map(p => (
+                              <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <Label className="text-xs">Qty</Label>
+                          <Input 
+                            type="number" 
+                            min="1" 
+                            value={item.quantity}
+                            onChange={(e) => updateItem(item.id, 'quantity', parseInt(e.target.value) || 1)}
+                            className="text-sm"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Rate</Label>
+                          <Input 
+                            type="number" 
+                            min="0"
+                            value={item.rate}
+                            onChange={(e) => updateItem(item.id, 'rate', parseFloat(e.target.value) || 0)}
+                            className="text-sm"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Discount</Label>
+                          <Input 
+                            type="number" 
+                            min="0"
+                            value={item.discount}
+                            onChange={(e) => updateItem(item.id, 'discount', parseFloat(e.target.value) || 0)}
+                            className="text-sm"
+                          />
+                        </div>
+                      </div>
+                      
+                      <div className="flex justify-between items-center pt-2 border-t border-border/50">
+                        <div className="text-xs text-muted-foreground">
+                          HSN: {product?.hsnCode || '-'} | GST: {product?.gstPercent || 0}%
+                        </div>
+                        <div className="text-right">
+                          <p className="text-xs text-muted-foreground">Total</p>
+                          <p className="font-bold text-foreground">{calculated ? formatCurrency(calculated.totalValue) : '-'}</p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              
+              {/* Desktop Table View */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border">
+                      <th className="text-left py-3 px-2 font-medium text-muted-foreground text-xs">S.No</th>
+                      <th className="text-left py-3 px-2 font-medium text-muted-foreground text-xs">Product</th>
+                      <th className="text-left py-3 px-2 font-medium text-muted-foreground text-xs">HSN</th>
+                      <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">Qty</th>
+                      <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">Rate</th>
+                      <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">Discount</th>
+                      <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">Taxable</th>
+                      <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">GST%</th>
+                      {isIntraState ? (
+                        <>
+                          <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">CGST</th>
+                          <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">SGST</th>
+                        </>
+                      ) : (
+                        <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">IGST</th>
+                      )}
+                      <th className="text-right py-3 px-2 font-medium text-muted-foreground text-xs">Total</th>
+                      <th className="py-3 px-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((item, index) => {
+                      const calculated = calculatedItems.find(c => c.id === item.id);
+                      const product = products.find(p => p.id === item.productId);
+                      
+                      return (
+                        <tr key={item.id} className="border-b border-border/50">
+                          <td className="py-3 px-2 text-muted-foreground">{index + 1}</td>
+                          <td className="py-3 px-2">
+                            <Select value={item.productId} onValueChange={(v) => updateItem(item.id, 'productId', v)}>
+                              <SelectTrigger className="w-36 lg:w-48 text-sm">
+                                <SelectValue placeholder="Select product" />
+                              </SelectTrigger>
+                              <SelectContent className="bg-popover border border-border z-50">
+                                {products.map(p => (
+                                  <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </td>
+                          <td className="py-3 px-2 font-mono text-xs">{product?.hsnCode || '-'}</td>
+                          <td className="py-3 px-2">
+                            <Input 
+                              type="number" 
+                              min="1" 
+                              value={item.quantity}
+                              onChange={(e) => updateItem(item.id, 'quantity', parseInt(e.target.value) || 1)}
+                              className="w-14 lg:w-16 text-right text-sm"
+                            />
+                          </td>
+                          <td className="py-3 px-2">
+                            <Input 
+                              type="number" 
+                              min="0"
+                              value={item.rate}
+                              onChange={(e) => updateItem(item.id, 'rate', parseFloat(e.target.value) || 0)}
+                              className="w-20 lg:w-24 text-right text-sm"
+                            />
+                          </td>
+                          <td className="py-3 px-2">
+                            <Input 
+                              type="number" 
+                              min="0"
+                              value={item.discount}
+                              onChange={(e) => updateItem(item.id, 'discount', parseFloat(e.target.value) || 0)}
+                              className="w-16 lg:w-20 text-right text-sm"
+                            />
+                          </td>
+                          <td className="py-3 px-2 text-right font-medium text-xs lg:text-sm">
+                            {calculated ? formatCurrency(calculated.taxableValue) : '-'}
+                          </td>
+                          <td className="py-3 px-2 text-right text-muted-foreground text-xs lg:text-sm">
+                            {product?.gstPercent || 0}%
+                          </td>
+                          {isIntraState ? (
+                            <>
+                              <td className="py-3 px-2 text-right text-success text-xs lg:text-sm">
+                                {calculated ? formatCurrency(calculated.cgst) : '-'}
+                              </td>
+                              <td className="py-3 px-2 text-right text-success text-xs lg:text-sm">
+                                {calculated ? formatCurrency(calculated.sgst) : '-'}
+                              </td>
+                            </>
+                          ) : (
+                            <td className="py-3 px-2 text-right text-info text-xs lg:text-sm">
+                              {calculated ? formatCurrency(calculated.igst) : '-'}
+                            </td>
+                          )}
+                          <td className="py-3 px-2 text-right font-bold text-xs lg:text-sm">
+                            {calculated ? formatCurrency(calculated.totalValue) : '-'}
+                          </td>
+                          <td className="py-3 px-2">
+                            <Button 
+                              variant="ghost" 
+                              size="icon" 
+                              onClick={() => removeItemRow(item.id)}
+                              disabled={items.length === 1}
+                              className="text-destructive hover:text-destructive h-8 w-8"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+          
+          {/* Payment Details */}
+          <Card>
+            <CardHeader className="p-4 sm:p-6">
+              <CardTitle className="text-base sm:text-lg">Payment Details</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div>
+                  <Label className="text-sm">Payment Mode</Label>
+                  <Select value={paymentMode} onValueChange={setPaymentMode}>
+                    <SelectTrigger className="text-sm">
+                      <SelectValue placeholder="Select" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover border border-border z-50">
+                      <SelectItem value="upi">UPI</SelectItem>
+                      <SelectItem value="bank">Bank Transfer</SelectItem>
+                      <SelectItem value="cash">Cash</SelectItem>
+                      <SelectItem value="cheque">Cheque</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-sm">Bank Name</Label>
+                  <Input placeholder="Bank name" value={bankName} onChange={(e) => setBankName(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">Account Number</Label>
+                  <Input placeholder="Account number" value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} className="text-sm" />
+                </div>
+                <div>
+                  <Label className="text-sm">IFSC Code</Label>
+                  <Input placeholder="IFSC code" value={ifscCode} onChange={(e) => setIfscCode(e.target.value.toUpperCase())} className="text-sm" />
+                </div>
+              </div>
+              <div className="mt-3 sm:mt-4">
+                <Label className="text-sm">Payment Terms</Label>
+                <Input value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} className="text-sm" />
+              </div>
+            </CardContent>
+          </Card>
+          
+          {/* Notes */}
+          <Card>
+            <CardHeader className="p-4 sm:p-6">
+              <CardTitle className="text-base sm:text-lg">Notes / Terms & Conditions</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0">
+              <textarea 
+                className="w-full min-h-[80px] sm:min-h-[100px] px-3 py-2 rounded-lg border border-input bg-background text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                placeholder="Add any notes or terms..."
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </CardContent>
+          </Card>
+        </div>
+        
+        {/* Sidebar - Live Preview */}
+        <div className="lg:col-span-1">
+          <div className="lg:sticky lg:top-6 space-y-4">
+            {/* Tax Summary */}
+            <Card>
+              <CardHeader className="p-4 sm:p-6">
+                <CardTitle className="text-base sm:text-lg">Tax Summary</CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 sm:p-6 pt-0 sm:pt-0 space-y-3">
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Subtotal (Before Tax)</span>
+                  <span className="font-medium">{formatCurrency(totals.subtotal)}</span>
+                </div>
+                {isIntraState ? (
+                  <>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">CGST Total</span>
+                      <span className="text-success font-medium">{formatCurrency(totals.totalCgst)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">SGST Total</span>
+                      <span className="text-success font-medium">{formatCurrency(totals.totalSgst)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">IGST Total</span>
+                    <span className="text-info font-medium">{formatCurrency(totals.totalIgst)}</span>
+                  </div>
+                )}
+                <Separator />
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Total Tax</span>
+                  <span className="font-medium">{formatCurrency(totals.totalTax)}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Round Off</span>
+                  <span className="font-medium">{totals.roundOff >= 0 ? '+' : ''}{formatCurrency(totals.roundOff)}</span>
+                </div>
+                <Separator />
+                <div className="flex justify-between items-center">
+                  <span className="font-semibold text-foreground text-sm">Grand Total (₹)</span>
+                  <span className="text-xl sm:text-2xl font-bold text-primary">{formatCurrency(totals.grandTotal)}</span>
+                </div>
+                <p className="text-xs text-muted-foreground italic pt-2 border-t border-border">
+                  {numberToWords(totals.grandTotal)}
+                </p>
+              </CardContent>
+            </Card>
+            
+            {/* GST Type Indicator */}
+            <Card className={isIntraState ? 'border-success/30 bg-success/5' : 'border-info/30 bg-info/5'}>
+              <CardContent className="p-3 sm:py-4">
+                <div className="flex items-center gap-2">
+                  <div className={`w-3 h-3 rounded-full shrink-0 ${isIntraState ? 'bg-success' : 'bg-info'}`} />
+                  <span className="font-medium text-sm">
+                    {buyerState ? (isIntraState ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST)') : 'Select buyer state'}
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+            
+            {/* Action Buttons */}
+            <div className="flex flex-col sm:flex-row lg:flex-col gap-2">
+              <Button className="w-full" size="lg" onClick={handleSubmit}>
+                Create Invoice
+              </Button>
+              <Button variant="outline" className="w-full" onClick={() => navigate('/dashboard/invoices')}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
